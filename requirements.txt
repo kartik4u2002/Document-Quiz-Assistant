@@ -1,0 +1,16 @@
+fastapi
+uvicorn[standard]
+streamlit
+langchain
+langchain-community
+langchain-huggingface
+faiss-cpu
+sentence-transformers
+huggingface-hub
+pypdf
+docx2txt
+python-multipart
+python-dotenv
+pydantic-settings
+requests
+numpy<2.0
