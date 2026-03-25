@@ -16,10 +16,9 @@ from backend.api.routes import router
 async def lifespan(app: FastAPI):
     """Create required directories on startup."""
     os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
-    os.makedirs(settings.FAISS_INDEX_DIR, exist_ok=True)
     print("✅ Document Quiz Assistant backend started.")
     print(f"   Upload dir : {settings.UPLOAD_DIR}")
-    print(f"   FAISS dir  : {settings.FAISS_INDEX_DIR}")
+    print(f"   Qdrant     : {settings.QDRANT_HOST}:{settings.QDRANT_PORT}")
     print(f"   LLM model  : {settings.GRANITE_MODEL_ID}")
     print(f"   Embed model: {settings.EMBEDDING_MODEL}")
     yield

@@ -3,6 +3,7 @@ Streamlit Frontend for the Document Quiz Assistant.
 Provides UI for document upload, summarization, quiz generation, and Q&A.
 """
 
+import time
 import streamlit as st
 import requests
 import json
@@ -12,6 +13,7 @@ import json
 # --------------------------------------------------------------------------- #
 
 API_BASE_URL = "http://localhost:8000/api"
+POLL_INTERVAL_SECONDS = 2
 
 # --------------------------------------------------------------------------- #
 # Page Config
@@ -139,6 +141,8 @@ if "filename" not in st.session_state:
     st.session_state.filename = None
 if "num_chunks" not in st.session_state:
     st.session_state.num_chunks = 0
+if "doc_status" not in st.session_state:
+    st.session_state.doc_status = None
 if "summary" not in st.session_state:
     st.session_state.summary = None
 if "quiz_data" not in st.session_state:
@@ -154,10 +158,10 @@ if "user_answers" not in st.session_state:
 # --------------------------------------------------------------------------- #
 
 def upload_file(file):
-    """Upload a file to the backend API."""
+    """Upload a file to the backend API (returns immediately)."""
     try:
         files = {"file": (file.name, file.getvalue(), file.type)}
-        response = requests.post(f"{API_BASE_URL}/upload", files=files, timeout=600)
+        response = requests.post(f"{API_BASE_URL}/upload", files=files, timeout=30)
         response.raise_for_status()
         return response.json()
     except requests.exceptions.ConnectionError:
@@ -169,6 +173,65 @@ def upload_file(file):
     except Exception as e:
         st.error(f"⚠️ Upload failed: {str(e)}")
         return None
+
+
+def poll_status(doc_id):
+    """Poll the backend for document processing status."""
+    try:
+        response = requests.get(f"{API_BASE_URL}/status/{doc_id}", timeout=10)
+        response.raise_for_status()
+        return response.json()
+    except Exception:
+        return None
+
+
+def wait_for_processing(doc_id):
+    """
+    Poll the /status endpoint until processing completes or fails.
+    Shows a spinner with status updates in the Streamlit UI.
+    """
+    status_placeholder = st.empty()
+    progress_bar = st.progress(0, text="Starting processing...")
+
+    while True:
+        result = poll_status(doc_id)
+        if result is None:
+            status_placeholder.warning("⚠️ Could not reach backend for status update...")
+            time.sleep(POLL_INTERVAL_SECONDS)
+            continue
+
+        status = result.get("status", "unknown")
+
+        if status == "uploaded":
+            progress_bar.progress(10, text="📄 File uploaded, queued for processing...")
+        elif status == "processing":
+            progress_bar.progress(50, text="⚙️ Processing document (extracting, chunking, embedding)...")
+        elif status == "completed":
+            num_chunks = result.get("num_chunks", 0)
+            timings = result.get("stage_timings", {})
+            progress_bar.progress(100, text="✅ Processing complete!")
+            status_placeholder.empty()
+
+            # Show timing details
+            if timings:
+                timing_parts = []
+                if "load" in timings:
+                    timing_parts.append(f"Load: {timings['load']:.1f}s")
+                if "chunk" in timings:
+                    timing_parts.append(f"Chunk: {timings['chunk']:.1f}s")
+                if "embed_and_upsert" in timings:
+                    timing_parts.append(f"Embed+Store: {timings['embed_and_upsert']:.1f}s")
+                total = sum(timings.values())
+                st.caption(f"⏱️ {' | '.join(timing_parts)} | Total: {total:.1f}s")
+
+            return num_chunks
+        elif status == "failed":
+            error = result.get("error", "Unknown error")
+            progress_bar.progress(100, text="❌ Processing failed!")
+            status_placeholder.error(f"⚠️ Processing failed: {error}")
+            return None
+
+        time.sleep(POLL_INTERVAL_SECONDS)
 
 
 def get_summary(doc_id):
@@ -183,6 +246,10 @@ def get_summary(doc_id):
         return response.json()
     except requests.exceptions.ConnectionError:
         st.error("⚠️ Cannot connect to the backend.")
+        return None
+    except requests.exceptions.HTTPError as e:
+        detail = e.response.json().get("detail", str(e))
+        st.error(f"⚠️ Summarization failed: {detail}")
         return None
     except Exception as e:
         st.error(f"⚠️ Summarization failed: {str(e)}")
@@ -206,6 +273,10 @@ def get_quiz(doc_id, num_questions=5, difficulty="medium"):
     except requests.exceptions.ConnectionError:
         st.error("⚠️ Cannot connect to the backend.")
         return None
+    except requests.exceptions.HTTPError as e:
+        detail = e.response.json().get("detail", str(e))
+        st.error(f"⚠️ Quiz generation failed: {detail}")
+        return None
     except Exception as e:
         st.error(f"⚠️ Quiz generation failed: {str(e)}")
         return None
@@ -223,6 +294,10 @@ def ask_question(doc_id, question):
         return response.json()
     except requests.exceptions.ConnectionError:
         st.error("⚠️ Cannot connect to the backend.")
+        return None
+    except requests.exceptions.HTTPError as e:
+        detail = e.response.json().get("detail", str(e))
+        st.error(f"⚠️ Question answering failed: {detail}")
         return None
     except Exception as e:
         st.error(f"⚠️ Question answering failed: {str(e)}")
@@ -245,19 +320,32 @@ with st.sidebar:
 
     if uploaded_file is not None:
         if st.button("🚀 Upload & Process", use_container_width=True, type="primary"):
-            with st.spinner("📄 Processing document..."):
+            # Step 1: Upload (fast — returns immediately)
+            with st.spinner("📤 Uploading file..."):
                 result = upload_file(uploaded_file)
 
             if result:
-                st.session_state.doc_id = result["doc_id"]
+                doc_id = result["doc_id"]
+                st.session_state.doc_id = doc_id
                 st.session_state.filename = result["filename"]
-                st.session_state.num_chunks = result["num_chunks"]
+                st.session_state.doc_status = "uploaded"
                 # Reset previous results
                 st.session_state.summary = None
                 st.session_state.quiz_data = None
                 st.session_state.chat_history = []
                 st.session_state.user_answers = {}
-                st.success("✅ Document processed successfully!")
+
+                st.success("📤 File uploaded! Processing in background...")
+
+                # Step 2: Poll for processing completion
+                num_chunks = wait_for_processing(doc_id)
+
+                if num_chunks is not None:
+                    st.session_state.num_chunks = num_chunks
+                    st.session_state.doc_status = "completed"
+                    st.success("✅ Document processed successfully!")
+                else:
+                    st.session_state.doc_status = "failed"
 
     st.markdown("---")
 
@@ -265,7 +353,9 @@ with st.sidebar:
     if st.session_state.doc_id:
         st.markdown("### 📋 Document Info")
         st.markdown(f"**File:** {st.session_state.filename}")
-        st.markdown(f"**Chunks:** {st.session_state.num_chunks}")
+        st.markdown(f"**Status:** {st.session_state.doc_status or 'unknown'}")
+        if st.session_state.doc_status == "completed":
+            st.markdown(f"**Chunks:** {st.session_state.num_chunks}")
         st.markdown(f"**ID:** `{st.session_state.doc_id[:8]}...`")
     else:
         st.info("No document uploaded yet.")
@@ -302,6 +392,9 @@ if st.session_state.doc_id is None:
 
     st.markdown("---")
     st.markdown("##### 👈 Upload a document in the sidebar to get started!")
+
+elif st.session_state.doc_status != "completed":
+    st.warning("⏳ Document is not ready yet. Please wait for processing to complete.")
 
 else:
     # Tabs for different features
@@ -466,7 +559,7 @@ else:
 st.markdown("---")
 st.markdown(
     "<div style='text-align: center; color: #888; font-size: 0.85rem;'>"
-    "Document Quiz Assistant • Powered by IBM Granite & LangChain"
+    "Document Quiz Assistant • Powered by AI & LangChain"
     "</div>",
     unsafe_allow_html=True,
 )

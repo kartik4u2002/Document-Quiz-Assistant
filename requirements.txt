@@ -4,7 +4,7 @@ streamlit
 langchain
 langchain-community
 langchain-huggingface
-faiss-cpu
+qdrant-client
 sentence-transformers
 huggingface-hub
 pypdf

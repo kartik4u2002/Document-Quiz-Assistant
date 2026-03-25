@@ -25,7 +25,11 @@ class Settings(BaseSettings):
 
     # --- Paths ---
     UPLOAD_DIR: str = str(_project_root / "uploads")
-    FAISS_INDEX_DIR: str = str(_project_root / "data" / "faiss_indexes")
+
+    # --- Qdrant Vector Database ---
+    QDRANT_HOST: str = "localhost"
+    QDRANT_PORT: int = 6333
+    QDRANT_COLLECTION_NAME: str = "document_chunks"
 
     # --- RAG ---
     CHUNK_SIZE: int = 500
